@@ -4,11 +4,10 @@ from datetime import datetime, date, timedelta
 import urllib.parse
 import json
 import os
-import io
 from PIL import Image
 
 # -------------------------------------------------------------
-# 1. 스튜디오 환경 설정 (모바일/PC 반응형 + PWA 풀스크린 메타 스타일)
+# 1. 스튜디오 환경 설정 (모바일 최적화 & 깔끔한 상단 미니 배너)
 # -------------------------------------------------------------
 st.set_page_config(
     page_title="이자카야 응(ん) 경영관리",
@@ -17,41 +16,56 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# 모바일 단독 앱(PWA) 느낌을 주는 커스텀 CSS
 st.markdown("""
 <style>
-    /* 상단 기본 여백 최소화 */
-    .block-container { padding-top: 1.0rem; padding-bottom: 2.5rem; max-width: 100%; }
+    .block-container { padding-top: 0.8rem; padding-bottom: 2.5rem; max-width: 100%; }
     
+    /* 상단 미니 월간 실적 서머리 바 */
+    .mini-month-bar {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-left: 5px solid #0284c7;
+        border-radius: 10px;
+        padding: 10px 16px;
+        margin-bottom: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    .month-title { font-size: 0.85rem; font-weight: 700; color: #475569; }
+    .month-metrics { font-size: 0.95rem; font-weight: 800; color: #0f172a; }
+    .month-profit { color: #16a34a; font-weight: 800; }
+
     /* 대형 헤드라인 전광판 */
     .headline-board {
         background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-        border-radius: 16px;
-        padding: 20px 22px;
+        border-radius: 14px;
+        padding: 18px 20px;
         color: #ffffff;
-        margin-bottom: 16px;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.15);
+        margin-bottom: 14px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.12);
     }
-    .headline-title { font-size: 1.05rem; color: #94a3b8; font-weight: 700; margin-bottom: 6px; }
-    .headline-main-val { font-size: 2.3rem; font-weight: 800; color: #38bdf8; line-height: 1.1; }
-    .headline-sub-val { font-size: 0.95rem; color: #cbd5e1; margin-top: 10px; line-height: 1.4; }
+    .headline-title { font-size: 0.95rem; color: #94a3b8; font-weight: 700; margin-bottom: 4px; }
+    .headline-main-val { font-size: 2.1rem; font-weight: 800; color: #38bdf8; line-height: 1.1; }
+    .headline-sub-val { font-size: 0.85rem; color: #cbd5e1; margin-top: 8px; line-height: 1.35; }
 
     /* 핵심 지표 카드 */
     .kpi-card {
         background-color: #ffffff;
         border: 1px solid #e2e8f0;
-        border-radius: 14px;
-        padding: 14px 16px;
-        box-shadow: 0 1px 4px rgba(0,0,0,0.04);
-        margin-bottom: 10px;
+        border-radius: 12px;
+        padding: 12px 14px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+        margin-bottom: 8px;
     }
-    .kpi-label { font-size: 0.8rem; font-weight: 700; color: #64748b; margin-bottom: 4px; }
-    .kpi-val { font-size: 1.55rem; font-weight: 800; margin-bottom: 4px; }
-    .kpi-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; }
+    .kpi-label { font-size: 0.78rem; font-weight: 700; color: #64748b; margin-bottom: 3px; }
+    .kpi-val { font-size: 1.4rem; font-weight: 800; margin-bottom: 3px; }
+    .kpi-badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: 700; }
     
     .badge-rev { background-color: #e0f2fe; color: #0369a1; }
     .badge-cogs { background-color: #fee2e2; color: #b91c1c; }
-    .badge-gross { background-color: #fef3c7; color: #b45309; }
+    .badge-fee { background-color: #fef3c7; color: #b45309; }
     .badge-net { background-color: #dcfce7; color: #15803d; }
     .badge-exp { background-color: #f1f5f9; color: #475569; }
 
@@ -61,11 +75,10 @@ st.markdown("""
     .rate-normal { background-color: #f1f5f9; color: #334155; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 0.82rem; }
     .rate-good { background-color: #dcfce7; color: #166534; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 0.82rem; }
 
-    /* 탭 헤더 스타일링 */
     .stTabs [data-baseweb="tab-list"] { gap: 8px; }
     .stTabs [data-baseweb="tab"] {
-        height: 46px;
-        border-radius: 10px;
+        height: 44px;
+        border-radius: 8px;
         padding: 6px 14px;
         font-weight: 700;
         background-color: #f8fafc;
@@ -80,13 +93,16 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # -------------------------------------------------------------
-# 2. 구글 시트 백엔드 연동
+# 2. 구글 시트 백엔드 연동 & 설정
 # -------------------------------------------------------------
 DEFAULT_URL = "https://docs.google.com/spreadsheets/d/1TBAsrg1sPlyTpjc-RJS2469H-8yC6VbE/edit?usp=sharing"
 
+CARD_FEE_RATE = 0.0115  # 카드 수수료 1.15%
+GANI_VAT_RATE = 0.0150  # 간이사업자(음식점업 15%*10%=1.5%) 부가세 적립금
+
 st.sidebar.title("🏮 이자카야 응 설정")
 sheet_url = st.sidebar.text_input("구글 시트 연동 URL", value=DEFAULT_URL)
-api_key_input = st.sidebar.text_input("Gemini API Key (선택: 영수증 사진 AI 인식)", value=os.environ.get("GEMINI_API_KEY", ""), type="password")
+api_key_input = st.sidebar.text_input("Gemini API Key (영수증 사진 AI 인식용)", value=os.environ.get("GEMINI_API_KEY", ""), type="password")
 
 def get_export_url(url, sheet_name):
     try:
@@ -101,28 +117,24 @@ def get_export_url(url, sheet_name):
 @st.cache_data(ttl=10)
 def load_workspace(url):
     try:
-        url_menu = get_export_url(url, "메뉴_마스터")
         url_items = get_export_url(url, "품목마스터")
-        url_sauce = get_export_url(url, "소스배합_BOM")
         url_bom = get_export_url(url, "BOM_상세")
         url_stock = get_export_url(url, "현재고")
         url_fixed = get_export_url(url, "고정비")
         url_exp = get_export_url(url, "지출내역")
 
-        menu = pd.read_csv(url_menu) if url_menu else None
         items = pd.read_csv(url_items)
-        sauce = pd.read_csv(url_sauce)
         bom = pd.read_csv(url_bom)
         stock = pd.read_csv(url_stock)
         fixed = pd.read_csv(url_fixed)
         exp = pd.read_csv(url_exp)
-        return menu, items, sauce, bom, stock, fixed, exp
-    except Exception as e:
-        return None, None, None, None, None, None, None
+        return items, bom, stock, fixed, exp
+    except Exception:
+        return None, None, None, None, None
 
-df_menu, df_items, df_sauce, df_bom, df_stock, df_fixed, df_exp = load_workspace(sheet_url)
+df_items, df_bom, df_stock, df_fixed, df_exp = load_workspace(sheet_url)
 
-# 로컬 저장소 DB
+# 로컬 일일 마감 DB
 DATA_FILE = "eung_daily_sales_db.json"
 def load_sales_db():
     if os.path.exists(DATA_FILE):
@@ -141,7 +153,7 @@ if "daily_db" not in st.session_state:
     st.session_state["daily_db"] = load_sales_db()
 
 # -------------------------------------------------------------
-# 3. 메뉴별 원가/마진 기준 데이터 가공 (순서 100% 보존)
+# 3. 메뉴별 원가 및 BOM 사전 가공
 # -------------------------------------------------------------
 menu_summary = {}
 ordered_menus = []
@@ -179,7 +191,7 @@ if df_bom is not None and not df_bom.empty:
 
 df_menu_summary = pd.DataFrame(list(menu_summary.values()))
 
-# 일일 고정비 계산
+# 일일 고정비 계산 (월 고정비 합계 / 30일)
 daily_fixed = 0
 tot_fixed = 0
 if df_fixed is not None:
@@ -187,7 +199,45 @@ if df_fixed is not None:
     daily_fixed = tot_fixed / 30.0
 
 # -------------------------------------------------------------
-# 4. 파일/사진 자동 파서
+# 4. 이번 달 누적 실적(월 매출 / 순수익) 사전 연산
+# -------------------------------------------------------------
+now_month_prefix = date.today().strftime("%Y-%m")
+month_sales_tot = 0
+month_cogs_tot = 0
+month_net_tot = 0
+recorded_days = 0
+
+for d_key, d_val in st.session_state["daily_db"].items():
+    if d_key.startswith(now_month_prefix):
+        recorded_days += 1
+        s_rev = d_val.get("total_sales", 0)
+        s_cogs = d_val.get("total_cogs", 0)
+        s_gross = s_rev - s_cogs
+        s_fee = s_rev * (CARD_FEE_RATE + GANI_VAT_RATE)  # 카드수수료(1.15%) + 간이세(1.5%)
+        s_net = s_gross - s_fee - daily_fixed
+        
+        month_sales_tot += s_rev
+        month_cogs_tot += s_cogs
+        month_net_tot += s_net
+
+# -------------------------------------------------------------
+# 5. 첫 화면 상단: 미니 월간 누적 서머리 바
+# -------------------------------------------------------------
+st.markdown(f"""
+<div class="mini-month-bar">
+    <div class="month-title">
+        📅 <b>{date.today().strftime('%Y년 %m월')}</b> 누적 경영 실적 ({recorded_days}일 마감 반영)
+    </div>
+    <div class="month-metrics">
+        월 매출: <b>{month_sales_tot:,}원</b> &nbsp;|&nbsp; 
+        추정 순수익: <span class="month-profit">+{int(month_net_tot):,}원</span> 
+        <span style="font-size:0.75rem; color:#64748b; font-weight:normal;">(카드수수료 1.15% & 간이세율 1.5% 공제)</span>
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+# -------------------------------------------------------------
+# 6. 파일 / 사진 자동 파서
 # -------------------------------------------------------------
 def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
     extracted = {}
@@ -220,7 +270,7 @@ def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
                     genai.configure(api_key=api_key)
                     model = genai.GenerativeModel("gemini-1.5-flash")
                     prompt = f"""
-                    이 영수증 또는 포스기 마감 캡처에서 판매된 메뉴와 수량을 추출해 JSON으로 반환하세요.
+                    영수증/마감 캡처에서 판매된 메뉴와 수량을 추출해 JSON으로 반환하세요.
                     형식: {{"메뉴명": 수량}}
                     메뉴 목록: {", ".join(menu_list)}
                     """
@@ -246,14 +296,12 @@ def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
     return {}, "지원하지 않는 파일 형식입니다."
 
 # -------------------------------------------------------------
-# 5. 메인 앱 화면 (4단 탭)
+# 7. 메인 4단 탭
 # -------------------------------------------------------------
-st.title("🏮 이자카야 응(ん) 모바일 매니저")
-
 tab_cal, tab_close, tab_menu, tab_inventory = st.tabs([
-    "📅 1. 경영 캘린더", 
-    "✍️ 2. 마감 수량 입력", 
-    "📊 3. 전 메뉴 원가율", 
+    "📅 1. 경영 캘린더 (일별 순익)", 
+    "✍️ 2. 마감 수량 입력 (수정/업로드)", 
+    "📊 3. 전 메뉴 원가율 (컬러)", 
     "📦 4. 재고 & 발주서"
 ])
 
@@ -261,8 +309,8 @@ tab_cal, tab_close, tab_menu, tab_inventory = st.tabs([
 with tab_cal:
     cal_top_l, cal_top_r = st.columns([1, 3])
     with cal_top_l:
-        st.markdown("#### 📆 조회 일자")
-        selected_date = st.date_input("조회 일자 선택", value=date.today(), label_visibility="collapsed")
+        st.markdown("#### 📆 일자 선택")
+        selected_date = st.date_input("조회 일자", value=date.today(), label_visibility="collapsed")
         date_str = selected_date.strftime("%Y-%m-%d")
         day_name = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"][selected_date.weekday()]
 
@@ -280,46 +328,54 @@ with tab_cal:
             rev = day_record.get("total_sales", 0)
             cogs = day_record.get("total_cogs", 0)
             gross = rev - cogs
-            net = gross - daily_fixed - day_exp_total
+            
+            # 카드 수수료(1.15%) + 간이과세 부가세(1.5%)
+            card_fee = rev * CARD_FEE_RATE
+            gani_tax = rev * GANI_VAT_RATE
+            total_fee_tax = card_fee + gani_tax
+            
+            # 최종 순이익 = 매출총이익 - (수수료+간이세) - 일고정비 - 현장지출
+            net = gross - total_fee_tax - daily_fixed - day_exp_total
             cogs_rate = (cogs / rev * 100) if rev > 0 else 0
             margin_rate = 100 - cogs_rate
 
             st.markdown(f"""
             <div class="headline-board">
-                <div class="headline-title">📍 {date_str} ({day_name}) 실적 브리핑</div>
+                <div class="headline-title">📍 {date_str} ({day_name}) 경영 실적 브리핑</div>
                 <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap;">
                     <div>
-                        <span style="font-size:0.9rem; color:#94a3b8;">당일 통장 순이익</span><br>
+                        <span style="font-size:0.85rem; color:#94a3b8;">당일 통장 실수령 순이익</span><br>
                         <span class="headline-main-val">+{int(net):,}원</span>
                     </div>
                     <div style="text-align:right;">
-                        <span style="font-size:0.9rem; color:#94a3b8;">공헌마진 (매출-재료비)</span><br>
-                        <span style="font-size:1.6rem; font-weight:800; color:#4ade80;">+{int(gross):,}원</span>
+                        <span style="font-size:0.85rem; color:#94a3b8;">공헌마진 (매출-재료비)</span><br>
+                        <span style="font-size:1.5rem; font-weight:800; color:#4ade80;">+{int(gross):,}원</span>
                         <span style="font-size:0.85rem; color:#86efac;">({margin_rate:.1f}%)</span>
                     </div>
                 </div>
                 <div class="headline-sub-val">
-                    총매출 <b>{rev:,}원</b> | 식자재비 <b>{int(cogs):,}원({cogs_rate:.1f}%)</b> | 일고정비 <b>{int(daily_fixed):,}원</b>
+                    총매출 <b>{rev:,}원</b> | 식자재비 <b>{int(cogs):,}원({cogs_rate:.1f}%)</b> | 
+                    수수료·세금 <b>{int(total_fee_tax):,}원</b>(카드 1.15% + 간이 1.5%) | 일고정비 <b>{int(daily_fixed):,}원</b>
                 </div>
             </div>
             """, unsafe_allow_html=True)
 
             c1, c2, c3, c4 = st.columns(4)
             with c1:
-                st.markdown(f'<div class="kpi-card"><div class="kpi-label">💰 총매출</div><div class="kpi-val" style="color:#0284c7;">{rev:,}원</div><span class="kpi-badge badge-rev">매출 100%</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="kpi-card"><div class="kpi-label">💰 일일 총매출</div><div class="kpi-val" style="color:#0284c7;">{rev:,}원</div><span class="kpi-badge badge-rev">매출 100%</span></div>', unsafe_allow_html=True)
             with c2:
-                st.markdown(f'<div class="kpi-card"><div class="kpi-label">🥩 식자재비</div><div class="kpi-val" style="color:#dc2626;">{int(cogs):,}원</div><span class="kpi-badge badge-cogs">원가율 {cogs_rate:.1f}%</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="kpi-card"><div class="kpi-label">🥩 식자재 총원가</div><div class="kpi-val" style="color:#dc2626;">{int(cogs):,}원</div><span class="kpi-badge badge-cogs">원가율 {cogs_rate:.1f}%</span></div>', unsafe_allow_html=True)
             with c3:
-                st.markdown(f'<div class="kpi-card"><div class="kpi-label">🏢 고정비 분담</div><div class="kpi-val" style="color:#475569;">{int(daily_fixed):,}원</div><span class="kpi-badge badge-exp">일할 계산</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="kpi-card"><div class="kpi-label">💳 카드수수료·세금</div><div class="kpi-val" style="color:#b45309;">{int(total_fee_tax):,}원</div><span class="kpi-badge badge-fee">카드1.15% + 간이1.5%</span></div>', unsafe_allow_html=True)
             with c4:
-                st.markdown(f'<div class="kpi-card"><div class="kpi-label">🧾 현장 지출</div><div class="kpi-val" style="color:#ea580c;">{int(day_exp_total):,}원</div><span class="kpi-badge badge-exp">{len(day_expenses)}건 영수증</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="kpi-card"><div class="kpi-label">🏢 고정비·현장지출</div><div class="kpi-val" style="color:#475569;">{int(daily_fixed + day_exp_total):,}원</div><span class="kpi-badge badge-exp">고정 {int(daily_fixed):,} + 지출 {int(day_exp_total):,}</span></div>', unsafe_allow_html=True)
 
         else:
             st.markdown(f"""
             <div class="headline-board" style="background:#334155;">
                 <div class="headline-title">📍 {date_str} ({day_name}) 마감 데이터 없음</div>
-                <div style="font-size:1.0rem; color:#cbd5e1; margin-top:8px;">
-                    등록된 판매 내역이 없습니다. [2. 마감 수량 입력] 탭에서 수량을 입력하거나 자료를 올려주세요.
+                <div style="font-size:0.95rem; color:#cbd5e1; margin-top:8px;">
+                    등록된 판매 내역이 없습니다. [2. 마감 수량 입력] 탭에서 수량을 저장해 주세요.
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -341,7 +397,7 @@ with tab_cal:
         b1, b2 = st.columns(2)
         with b1:
             st.markdown("##### 🍽️ 판매 메뉴 상세")
-            sold_rows = [{"메뉴명": k, "판매수": f"{v}개(잔)", "매출액": f"{menu_summary[k]['판매가']*v:,}원", "순마진": f"+{(menu_summary[k]['판매가']-menu_summary[k]['식자재원가'])*v:,}원"} for k, v in day_record.get("sales", {}).items() if v > 0 and k in menu_summary]
+            sold_rows = [{"메뉴명": k, "판매수": f"{v}개(잔)", "매출액": f"{menu_summary[k]['판매가']*v:,}원", "남긴마진": f"+{(menu_summary[k]['판매가']-menu_summary[k]['식자재원가'])*v:,}원"} for k, v in day_record.get("sales", {}).items() if v > 0 and k in menu_summary]
             st.dataframe(pd.DataFrame(sold_rows), use_container_width=True, hide_index=True)
         with b2:
             st.markdown("##### 📦 빠져나간 식자재 총량")
@@ -357,25 +413,25 @@ with tab_cal:
 
 # [TAB 2: 마감 수량 입력 & 스마트 통합 자료 올리기]
 with tab_close:
-    st.subheader("✍️ 당일 영업 마감 판매량 입력 & 스마트 인식")
+    st.subheader("✍️ 당일 영업 마감 판매량 입력 & 수정")
     m_col1, m_col2 = st.columns([1, 2])
     with m_col1:
-        target_date = st.date_input("마감 등록 / 수정 일자", value=date.today(), key="target_date_close")
+        target_date = st.date_input("마감 일자 선택", value=date.today(), key="target_date_close_v4")
         target_date_str = target_date.strftime("%Y-%m-%d")
 
     existing_entry = st.session_state["daily_db"].get(target_date_str, None)
     if existing_entry:
-        st.info(f"🔄 **{target_date_str}**의 기존 데이터가 있습니다. 수정 후 저장하면 자동 덮어쓰기됩니다.")
+        st.info(f"🔄 **{target_date_str}**의 기존 마감 데이터가 있습니다. 수정 후 저장하면 **자동 덮어쓰기**됩니다.")
         initial_quantities = existing_entry.get("sales", {})
     else:
         initial_quantities = {}
 
     st.markdown("---")
-    input_method = st.radio("입력 방식 선택", ["📂 스마트 자료 올리기 (엑셀 / 영수증 사진 / 캡처)", "✍️ 메뉴판 순서대로 직접 입력"], horizontal=True)
+    input_method = st.radio("입력 방식", ["📂 스마트 자료 올리기 (엑셀 / 영수증 사진 / 캡처)", "✍️ 메뉴판 순서대로 직접 입력"], horizontal=True)
     working_sales = {}
 
     if input_method == "📂 스마트 자료 올리기 (엑셀 / 영수증 사진 / 캡처)":
-        uploaded_file = st.file_uploader("토스 엑셀, 영수증 사진, 화면 캡처 중 아무거나 드래그하세요", type=["xlsx", "xls", "csv", "jpg", "jpeg", "png"])
+        uploaded_file = st.file_uploader("포스 엑셀, 영수증 사진, 화면 캡처 중 아무거나 올려주세요", type=["xlsx", "xls", "csv", "jpg", "jpeg", "png"])
         if uploaded_file is not None:
             with st.spinner("자료 분석 중..."):
                 extracted, status = parse_uploaded_material(uploaded_file, ordered_menus, api_key_input)
@@ -400,7 +456,7 @@ with tab_close:
                         v = col_t.number_input(
                             f"{m_name} ({row['판매가']:,}원)",
                             min_value=0, max_value=300, value=int(prev_val), step=1,
-                            key=f"in_{target_date_str}_{m_name}"
+                            key=f"in_v4_{target_date_str}_{m_name}"
                         )
                         if v > 0:
                             working_sales[m_name] = v
@@ -409,7 +465,10 @@ with tab_close:
         cur_rev = sum(menu_summary[m]["판매가"] * q for m, q in working_sales.items() if m in menu_summary)
         cur_cogs = sum(menu_summary[m]["식자재원가"] * q for m, q in working_sales.items() if m in menu_summary)
         cur_gross = cur_rev - cur_cogs
-        cur_net = cur_gross - daily_fixed
+        
+        # 수수료 + 간이세 공제
+        cur_fee_tax = cur_rev * (CARD_FEE_RATE + GANI_VAT_RATE)
+        cur_net = cur_gross - cur_fee_tax - daily_fixed
         cur_ratio = (cur_cogs / cur_rev * 100) if cur_rev > 0 else 0
 
         cur_usage = {}
@@ -426,10 +485,10 @@ with tab_close:
         sc1, sc2, sc3, sc4 = st.columns(4)
         sc1.metric("💰 총매출", f"{cur_rev:,} 원")
         sc2.metric("🥩 식자재비", f"{int(cur_cogs):,} 원", f"원가율 {cur_ratio:.1f}%", delta_color="inverse")
-        sc3.metric("💵 매출이익", f"{int(cur_gross):,} 원", f"마진율 {100-cur_ratio:.1f}%")
-        sc4.metric("🏆 통장 순이익", f"{int(cur_net):,} 원", f"일고정비 {int(daily_fixed):,}원 차감")
+        sc3.metric("💳 수수료·세금", f"{int(cur_fee_tax):,} 원", "카드 1.15% + 간이 1.5%")
+        sc4.metric("🏆 실수령 순이익", f"{int(cur_net):,} 원", f"일고정비 {int(daily_fixed):,}원 차감")
 
-        btn_txt = f"💾 {target_date_str} 마감 데이터 덮어쓰기 완료" if existing_entry else f"💾 {target_date_str} 마감 데이터 저장"
+        btn_txt = f"💾 {target_date_str} 마감 데이터 덮어쓰기 저장" if existing_entry else f"💾 {target_date_str} 마감 데이터 저장"
         if st.button(btn_txt, type="primary"):
             st.session_state["daily_db"][target_date_str] = {
                 "total_sales": cur_rev,
@@ -438,9 +497,10 @@ with tab_close:
                 "usage": cur_usage
             }
             save_sales_db(st.session_state["daily_db"])
-            st.success(f"✅ {target_date_str} 마감 데이터 저장 완료! [1. 경영 캘린더] 탭에서 확인하세요.")
+            st.success(f"✅ {target_date_str} 마감 데이터 저장 완료! 상단 및 [1. 경영 캘린더]에 즉시 반영되었습니다.")
+            st.rerun()
 
-# [TAB 3: 전 메뉴 원가 및 4단계 원가율 분석 (메인 순서 나열)]
+# [TAB 3: 전 메뉴 원가 및 4단계 원가율 분석]
 with tab_menu:
     st.subheader("📊 전 메뉴 원가 및 원가율 분석 (메뉴판 순서)")
     st.caption("색상 기준: 50% 초과(빨강) | 30~50%(노랑) | 20~30%(기본) | 0~20%(초록)")
@@ -459,7 +519,6 @@ with tab_menu:
                 cogs_rate = row["원가율"]
                 bom_detail = row["BOM_items"]
 
-                # 4단계 원가율 배지 스타일 지정
                 if cogs_rate > 50:
                     badge_cls = "rate-danger"
                 elif cogs_rate >= 30:
@@ -481,7 +540,7 @@ with tab_menu:
                     existing_cols = [c for c in show_cols if c in bom_detail.columns]
                     st.dataframe(bom_detail[existing_cols], use_container_width=True, hide_index=True)
 
-# [TAB 4: 스마트 재고 & 발주 오더 스튜디오]
+# [TAB 4: 스마트 재고 & 발주 오더]
 with tab_inventory:
     st.subheader("📦 현재고 파악 및 거래처별 자동 발주서")
     st.caption("안전재고 미달 품목을 거래처별로 묶어 발주 문구를 자동 생성합니다.")
