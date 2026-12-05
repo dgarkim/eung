@@ -100,14 +100,48 @@ GANI_VAT_RATE = 0.0150  # 간이사업자(음식점업 15%*10%=1.5%) 부가세 �
 st.sidebar.title("🏮 이자카야 응 설정")
 sheet_url = st.sidebar.text_input("구글 시트 연동 URL", value=DEFAULT_URL)
 
-# API 키 우선순위: Streamlit secrets -> 환경 변수 -> 사이드바 수동 입력
-default_api_key = ""
-if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
-    default_api_key = st.secrets["GEMINI_API_KEY"]
-elif "GEMINI_API_KEY" in os.environ:
-    default_api_key = os.environ["GEMINI_API_KEY"]
+KEY_FILE = "gemini_key.txt"
+def get_saved_key():
+    if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
+        return st.secrets["GEMINI_API_KEY"].strip()
+    if "GEMINI_API_KEY" in os.environ:
+        return os.environ["GEMINI_API_KEY"].strip()
+    if os.path.exists(KEY_FILE):
+        try:
+            with open(KEY_FILE, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except:
+            pass
+    return ""
 
-api_key_input = st.sidebar.text_input("Gemini API Key (영수증 사진 AI 인식)", value=default_api_key, type="password")
+def set_saved_key(k):
+    with open(KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(k.strip())
+
+saved_key = get_saved_key()
+st.sidebar.markdown("### 🔑 Gemini AI 설정")
+api_key_input = st.sidebar.text_input("Gemini API Key", value=saved_key, type="password", key="sidebar_key_field")
+
+col_k1, col_k2 = st.sidebar.columns(2)
+with col_k1:
+    if st.button("💾 키 영구저장"):
+        if api_key_input:
+            set_saved_key(api_key_input)
+            st.sidebar.success("✅ 저장 완료! 새로고침해도 유지됩니다.")
+            st.rerun()
+with col_k2:
+    if st.button("🔍 연결 테스트"):
+        if not api_key_input:
+            st.sidebar.error("키를 먼저 입력하세요.")
+        else:
+            try:
+                import google.generativeai as genai
+                genai.configure(api_key=api_key_input.strip())
+                test_model = genai.GenerativeModel("gemini-1.5-flash")
+                resp = test_model.generate_content("ping")
+                st.sidebar.success("🟢 정상 연결 확인!")
+            except Exception as e:
+                st.sidebar.error(f"❌ 연결 실패: {e}")
 
 def get_export_url(url, sheet_name):
     try:
@@ -458,7 +492,7 @@ with tab_close:
         uploaded_file = st.file_uploader("영수증 사진, 포스 마감 화면 캡처, 또는 마감 엑셀 파일을 올려주세요", type=["jpg", "jpeg", "png", "webp", "xlsx", "xls", "csv"])
         if uploaded_file is not None:
             with st.spinner("AI가 이미지 속 글씨와 메뉴 판매량을 직접 분석 중..."):
-                extracted, status = parse_uploaded_material(uploaded_file, ordered_menus, api_key_input)
+                extracted, status = parse_uploaded_material(uploaded_file, ordered_menus, (api_key_input or get_saved_key()).strip())
                 if extracted:
                     st.success(f"✅ 사진에서 총 {len(extracted)}개 메뉴 판매량을 실시간으로 읽어냈습니다!")
                     working_sales = extracted
