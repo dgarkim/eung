@@ -137,9 +137,26 @@ with col_k2:
             try:
                 import google.generativeai as genai
                 genai.configure(api_key=api_key_input.strip())
-                test_model = genai.GenerativeModel("gemini-1.5-flash")
-                resp = test_model.generate_content("ping")
-                st.sidebar.success("🟢 정상 연결 확인!")
+                # 계정에서 지원하는 generateContent 모델 자동 탐색
+                available_models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
+                chosen = None
+                for candidate in ["gemini-1.5-flash-latest", "gemini-1.5-flash", "gemini-2.0-flash-exp", "gemini-1.5-pro-latest", "gemini-1.5-pro", "gemini-pro"]:
+                    for m in available_models:
+                        if candidate in m:
+                            chosen = m
+                            break
+                    if chosen:
+                        break
+                if not chosen and available_models:
+                    chosen = available_models[0]
+                
+                if chosen:
+                    test_model = genai.GenerativeModel(chosen)
+                    resp = test_model.generate_content("ping")
+                    clean_name = chosen.replace("models/", "")
+                    st.sidebar.success(f"🟢 정상 연결 확인! ({clean_name})")
+                else:
+                    st.sidebar.error("❌ generateContent 지원 모델을 찾을 수 없습니다.")
             except Exception as e:
                 st.sidebar.error(f"❌ 연결 실패: {e}")
 
@@ -313,9 +330,23 @@ def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
             import google.generativeai as genai
             genai.configure(api_key=api_key)
             
-            # Use gemini-1.5-flash or gemini-2.5-flash
-            model = genai.GenerativeModel("gemini-1.5-flash")
-            image = Image.open(uploaded_file)
+            # 계정에 활성화된 최적 모델 동적 선택 (404 방지)
+            available_models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
+            chosen = None
+            for candidate in ["gemini-1.5-flash-latest", "gemini-1.5-flash", "gemini-2.0-flash-exp", "gemini-1.5-pro-latest", "gemini-1.5-pro", "gemini-pro"]:
+                for m in available_models:
+                    if candidate in m:
+                        chosen = m
+                        break
+                if chosen:
+                    break
+            if not chosen and available_models:
+                chosen = available_models[0]
+            if not chosen:
+                chosen = "gemini-1.5-flash-latest"
+
+            model = genai.GenerativeModel(chosen)
+            image = Image.open(uploaded_file).convert("RGB")
 
             prompt = f"""
             당신은 한국 이자카야 매장 '이자카야 응'의 포스기 영수증 및 매출 마감 화면 분석 전문가입니다.
