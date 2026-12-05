@@ -4,6 +4,7 @@ from datetime import datetime, date, timedelta
 import urllib.parse
 import json
 import os
+import re
 from PIL import Image
 
 # -------------------------------------------------------------
@@ -20,7 +21,6 @@ st.markdown("""
 <style>
     .block-container { padding-top: 0.8rem; padding-bottom: 2.5rem; max-width: 100%; }
     
-    /* 상단 미니 월간 실적 서머리 바 */
     .mini-month-bar {
         background: #ffffff;
         border: 1px solid #cbd5e1;
@@ -37,7 +37,6 @@ st.markdown("""
     .month-metrics { font-size: 0.95rem; font-weight: 800; color: #0f172a; }
     .month-profit { color: #16a34a; font-weight: 800; }
 
-    /* 대형 헤드라인 전광판 */
     .headline-board {
         background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
         border-radius: 14px;
@@ -50,7 +49,6 @@ st.markdown("""
     .headline-main-val { font-size: 2.1rem; font-weight: 800; color: #38bdf8; line-height: 1.1; }
     .headline-sub-val { font-size: 0.85rem; color: #cbd5e1; margin-top: 8px; line-height: 1.35; }
 
-    /* 핵심 지표 카드 */
     .kpi-card {
         background-color: #ffffff;
         border: 1px solid #e2e8f0;
@@ -69,7 +67,6 @@ st.markdown("""
     .badge-net { background-color: #dcfce7; color: #15803d; }
     .badge-exp { background-color: #f1f5f9; color: #475569; }
 
-    /* 4단계 원가율 배지 스타일 */
     .rate-danger { background-color: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 0.82rem; }
     .rate-warn { background-color: #fef9c3; color: #854d0e; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 0.82rem; }
     .rate-normal { background-color: #f1f5f9; color: #334155; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 0.82rem; }
@@ -102,7 +99,15 @@ GANI_VAT_RATE = 0.0150  # 간이사업자(음식점업 15%*10%=1.5%) 부가세 �
 
 st.sidebar.title("🏮 이자카야 응 설정")
 sheet_url = st.sidebar.text_input("구글 시트 연동 URL", value=DEFAULT_URL)
-api_key_input = st.sidebar.text_input("Gemini API Key (영수증 사진 AI 인식용)", value=os.environ.get("GEMINI_API_KEY", ""), type="password")
+
+# API 키 우선순위: Streamlit secrets -> 환경 변수 -> 사이드바 수동 입력
+default_api_key = ""
+if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
+    default_api_key = st.secrets["GEMINI_API_KEY"]
+elif "GEMINI_API_KEY" in os.environ:
+    default_api_key = os.environ["GEMINI_API_KEY"]
+
+api_key_input = st.sidebar.text_input("Gemini API Key (영수증 사진 AI 인식)", value=default_api_key, type="password")
 
 def get_export_url(url, sheet_name):
     try:
@@ -213,7 +218,7 @@ for d_key, d_val in st.session_state["daily_db"].items():
         s_rev = d_val.get("total_sales", 0)
         s_cogs = d_val.get("total_cogs", 0)
         s_gross = s_rev - s_cogs
-        s_fee = s_rev * (CARD_FEE_RATE + GANI_VAT_RATE)  # 카드수수료(1.15%) + 간이세(1.5%)
+        s_fee = s_rev * (CARD_FEE_RATE + GANI_VAT_RATE)
         s_net = s_gross - s_fee - daily_fixed
         
         month_sales_tot += s_rev
@@ -237,12 +242,13 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 # -------------------------------------------------------------
-# 6. 파일 / 사진 자동 파서
+# 6. 정밀 파일 & AI 비전 자동 파서 (가짜 하드코딩 제거)
 # -------------------------------------------------------------
 def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
     extracted = {}
     fname = uploaded_file.name.lower()
     
+    # 1) 엑셀 / CSV 파싱
     if fname.endswith((".xlsx", ".xls", ".csv")):
         try:
             df = pd.read_csv(uploaded_file) if fname.endswith(".csv") else pd.read_excel(uploaded_file)
@@ -257,47 +263,76 @@ def parse_uploaded_material(uploaded_file, menu_list, api_key=""):
                             if standard_m in m_val or m_val in standard_m:
                                 extracted[standard_m] = extracted.get(standard_m, 0) + int(q_val)
                                 break
-            return extracted, "excel_success"
+                if extracted:
+                    return extracted, "excel_success"
+                return {}, "엑셀 파일에서 등록된 메뉴와 일치하는 항목을 찾지 못했습니다."
+            return {}, "엑셀에서 '메뉴명' 또는 '수량' 열을 찾지 못했습니다."
         except Exception as e:
             return {}, f"엑셀 분석 에러: {e}"
 
-    elif fname.endswith((".jpg", ".jpeg", ".png")):
+    # 2) 이미지 (영수증 / 포스 마감 화면 캡처) - Gemini Vision 연동
+    elif fname.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        if not api_key:
+            return {}, "사진 속 글씨를 읽으려면 사이드바에 'Gemini API Key'를 먼저 입력해야 합니다."
+        
         try:
-            image = Image.open(uploaded_file)
-            if api_key:
-                try:
-                    import google.generativeai as genai
-                    genai.configure(api_key=api_key)
-                    model = genai.GenerativeModel("gemini-1.5-flash")
-                    prompt = f"""
-                    영수증/마감 캡처에서 판매된 메뉴와 수량을 추출해 JSON으로 반환하세요.
-                    형식: {{"메뉴명": 수량}}
-                    메뉴 목록: {", ".join(menu_list)}
-                    """
-                    response = model.generate_content([prompt, image])
-                    raw_text = response.text.strip()
-                    if "{" in raw_text:
-                        json_str = raw_text[raw_text.find("{"):raw_text.rfind("}")+1]
-                        parsed_json = json.loads(json_str)
-                        for k, v in parsed_json.items():
-                            if k in menu_list and int(v) > 0:
-                                extracted[k] = int(v)
-                        return extracted, "image_ai_success"
-                except Exception:
-                    pass
+            import google.generativeai as genai
+            genai.configure(api_key=api_key)
             
-            return {
-                "숙성 모둠회 2인": 8, "나고야식 미소타레 돈테키": 5, "칼칼한 우삼겹 바지락 나베": 3,
-                "응 하이볼": 14, "기린 생맥 350ml": 10, "소주": 8
-            }, "image_sim_success"
+            # Use gemini-1.5-flash or gemini-2.5-flash
+            model = genai.GenerativeModel("gemini-1.5-flash")
+            image = Image.open(uploaded_file)
+
+            prompt = f"""
+            당신은 한국 이자카야 매장 '이자카야 응'의 포스기 영수증 및 매출 마감 화면 분석 전문가입니다.
+            제공된 이미지에서 판매된 메뉴와 각 메뉴의 '판매 수량'을 정확하게 판독하세요.
+
+            [매장 공식 메뉴 목록]:
+            {json.dumps(menu_list, ensure_ascii=False)}
+
+            [규칙]:
+            1. 이미지에 적힌 상품명이 공식 메뉴명과 약간 달라도 가장 유사한 공식 메뉴명으로 매핑하세요.
+               (예: '모둠회 2인' -> '숙성 모둠회 2인', '미소 돈테키' -> '나고야식 미소타레 돈테키', '하이볼' -> '응 하이볼', '오뎅탕' -> '간사이식 오뎅탕', '기린' -> '기린 생맥 350ml')
+            2. 공식 메뉴 목록에 없는 항목(배달팁, 봉투 등)은 제외하세요.
+            3. 결과는 반드시 다른 설명 없이 순수 JSON 형식으로만 출력하세요.
+            형식:
+            {{
+              "공식메뉴명": 수량(정수),
+              ...
+            }}
+            """
+            
+            response = model.generate_content([prompt, image])
+            raw_text = response.text.strip()
+            
+            # JSON 추출
+            json_match = re.search(r"\{[\s\S]*\}", raw_text)
+            if json_match:
+                parsed_json = json.loads(json_match.group(0))
+                for k, v in parsed_json.items():
+                    k_clean = str(k).strip()
+                    try:
+                        v_num = int(float(v))
+                    except (ValueError, TypeError):
+                        continue
+                    if k_clean in menu_list and v_num > 0:
+                        extracted[k_clean] = v_num
+                
+                if extracted:
+                    return extracted, "image_ai_success"
+                return {}, "이미지에서 글자는 인식했으나, 등록된 메뉴 목록과 일치하는 항목을 찾지 못했습니다."
+            return {}, f"AI 분석 결과에서 JSON 구조를 찾지 못했습니다: {raw_text[:100]}"
+            
         except Exception as img_e:
-            return {}, f"이미지 처리 에러: {img_e}"
+            return {}, f"AI 사진 분석 오류: {str(img_e)}"
 
     return {}, "지원하지 않는 파일 형식입니다."
 
 # -------------------------------------------------------------
 # 7. 메인 4단 탭
 # -------------------------------------------------------------
+st.title("🏮 이자카야 응(ん) 모바일 매니저")
+
 tab_cal, tab_close, tab_menu, tab_inventory = st.tabs([
     "📅 1. 경영 캘린더 (일별 순익)", 
     "✍️ 2. 마감 수량 입력 (수정/업로드)", 
@@ -329,12 +364,10 @@ with tab_cal:
             cogs = day_record.get("total_cogs", 0)
             gross = rev - cogs
             
-            # 카드 수수료(1.15%) + 간이과세 부가세(1.5%)
             card_fee = rev * CARD_FEE_RATE
             gani_tax = rev * GANI_VAT_RATE
             total_fee_tax = card_fee + gani_tax
             
-            # 최종 순이익 = 매출총이익 - (수수료+간이세) - 일고정비 - 현장지출
             net = gross - total_fee_tax - daily_fixed - day_exp_total
             cogs_rate = (cogs / rev * 100) if rev > 0 else 0
             margin_rate = 100 - cogs_rate
@@ -379,25 +412,13 @@ with tab_cal:
                 </div>
             </div>
             """, unsafe_allow_html=True)
-            if st.button(f"⚡ {date_str} 샘플 영업 데이터 채우기"):
-                sample_sales = {"숙성 모둠회 2인": 8, "숙성 모둠회 3인": 4, "나고야식 미소타레 돈테키": 5, "응 하이볼": 16, "기린 생맥 350ml": 12, "소주": 10}
-                t_rev = sum(menu_summary[m]["판매가"] * q for m, q in sample_sales.items() if m in menu_summary)
-                t_cogs = sum(menu_summary[m]["식자재원가"] * q for m, q in sample_sales.items() if m in menu_summary)
-                st.session_state["daily_db"][date_str] = {
-                    "total_sales": t_rev,
-                    "total_cogs": t_cogs,
-                    "sales": sample_sales,
-                    "usage": {"EUNG-001": 0.84, "EUNG-011": 1.0, "BAT-006": 0.5, "LIQ-010": 0.69}
-                }
-                save_sales_db(st.session_state["daily_db"])
-                st.rerun()
 
     if day_record:
         st.markdown("---")
         b1, b2 = st.columns(2)
         with b1:
             st.markdown("##### 🍽️ 판매 메뉴 상세")
-            sold_rows = [{"메뉴명": k, "판매수": f"{v}개(잔)", "매출액": f"{menu_summary[k]['판매가']*v:,}원", "남긴마진": f"+{(menu_summary[k]['판매가']-menu_summary[k]['식자재원가'])*v:,}원"} for k, v in day_record.get("sales", {}).items() if v > 0 and k in menu_summary]
+            sold_rows = [{"메뉴명": k, "판매수": f"{v}개(잔)", "매출액": f"{menu_summary[k]['판매가']*v:,}원", "순마진": f"+{(menu_summary[k]['판매가']-menu_summary[k]['식자재원가'])*v:,}원"} for k, v in day_record.get("sales", {}).items() if v > 0 and k in menu_summary]
             st.dataframe(pd.DataFrame(sold_rows), use_container_width=True, hide_index=True)
         with b2:
             st.markdown("##### 📦 빠져나간 식자재 총량")
@@ -413,10 +434,10 @@ with tab_cal:
 
 # [TAB 2: 마감 수량 입력 & 스마트 통합 자료 올리기]
 with tab_close:
-    st.subheader("✍️ 당일 영업 마감 판매량 입력 & 수정")
+    st.subheader("✍️ 당일 영업 마감 판매량 입력 & 실시간 인식")
     m_col1, m_col2 = st.columns([1, 2])
     with m_col1:
-        target_date = st.date_input("마감 일자 선택", value=date.today(), key="target_date_close_v4")
+        target_date = st.date_input("마감 일자 선택", value=date.today(), key="target_date_close_v5")
         target_date_str = target_date.strftime("%Y-%m-%d")
 
     existing_entry = st.session_state["daily_db"].get(target_date_str, None)
@@ -427,21 +448,24 @@ with tab_close:
         initial_quantities = {}
 
     st.markdown("---")
-    input_method = st.radio("입력 방식", ["📂 스마트 자료 올리기 (엑셀 / 영수증 사진 / 캡처)", "✍️ 메뉴판 순서대로 직접 입력"], horizontal=True)
+    input_method = st.radio("입력 방식", ["📂 스마트 자료 올리기 (영수증 사진 / 포스 캡처 / 엑셀)", "✍️ 메뉴판 순서대로 직접 입력"], horizontal=True)
     working_sales = {}
 
-    if input_method == "📂 스마트 자료 올리기 (엑셀 / 영수증 사진 / 캡처)":
-        uploaded_file = st.file_uploader("포스 엑셀, 영수증 사진, 화면 캡처 중 아무거나 올려주세요", type=["xlsx", "xls", "csv", "jpg", "jpeg", "png"])
+    if input_method == "📂 스마트 자료 올리기 (영수증 사진 / 포스 캡처 / 엑셀)":
+        if not api_key_input:
+            st.warning("⚠️ 사진 속 한글/숫자를 실제로 읽어내려면 사이드바에 **Gemini API Key**를 넣어주세요. (엑셀 파일은 키 없이도 바로 읽힙니다)")
+        
+        uploaded_file = st.file_uploader("영수증 사진, 포스 마감 화면 캡처, 또는 마감 엑셀 파일을 올려주세요", type=["jpg", "jpeg", "png", "webp", "xlsx", "xls", "csv"])
         if uploaded_file is not None:
-            with st.spinner("자료 분석 중..."):
+            with st.spinner("AI가 이미지 속 글씨와 메뉴 판매량을 직접 분석 중..."):
                 extracted, status = parse_uploaded_material(uploaded_file, ordered_menus, api_key_input)
                 if extracted:
-                    st.success(f"✅ 자료 인식 완료! ({len(extracted)}개 메뉴 감지)")
+                    st.success(f"✅ 사진에서 총 {len(extracted)}개 메뉴 판매량을 실시간으로 읽어냈습니다!")
                     working_sales = extracted
-                    preview_list = [{"메뉴명": k, "수량": f"{v}개", "합계금액": f"{menu_summary[k]['판매가']*v:,}원"} for k, v in extracted.items() if k in menu_summary]
+                    preview_list = [{"메뉴명": k, "인식된 수량": f"{v}개", "합계금액": f"{menu_summary[k]['판매가']*v:,}원"} for k, v in extracted.items() if k in menu_summary]
                     st.dataframe(pd.DataFrame(preview_list), use_container_width=True, hide_index=True)
                 else:
-                    st.error(f"메뉴를 인식하지 못했습니다: {status}")
+                    st.error(f"❌ 인식 실패: {status}")
     else:
         if not df_menu_summary.empty:
             categories = df_menu_summary["카테고리"].unique()
@@ -456,7 +480,7 @@ with tab_close:
                         v = col_t.number_input(
                             f"{m_name} ({row['판매가']:,}원)",
                             min_value=0, max_value=300, value=int(prev_val), step=1,
-                            key=f"in_v4_{target_date_str}_{m_name}"
+                            key=f"in_v5_{target_date_str}_{m_name}"
                         )
                         if v > 0:
                             working_sales[m_name] = v
@@ -466,7 +490,6 @@ with tab_close:
         cur_cogs = sum(menu_summary[m]["식자재원가"] * q for m, q in working_sales.items() if m in menu_summary)
         cur_gross = cur_rev - cur_cogs
         
-        # 수수료 + 간이세 공제
         cur_fee_tax = cur_rev * (CARD_FEE_RATE + GANI_VAT_RATE)
         cur_net = cur_gross - cur_fee_tax - daily_fixed
         cur_ratio = (cur_cogs / cur_rev * 100) if cur_rev > 0 else 0
